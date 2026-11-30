@@ -243,9 +243,10 @@ export async function recordPayment(invoiceId: string, form: FormData) {
     await serializable(async tx => {
       const invoice = await tx.invoice.findUnique({ where: { id: invoiceId }, include: { items: true, payments: true } });
       if (!invoice || invoice.status === "DRAFT") throw new UserError("Issue the invoice before recording payment.");
+      if (invoice.status === "PAID") throw new UserError("This invoice is already paid.");
       const total = invoice.items.reduce((sum, item) => sum + item.quantity * item.unitCents, 0);
       const paid = invoice.payments.reduce((sum, payment) => sum + payment.amountCents, 0);
-      if (paid + amountCents > total) throw new UserError("Payment exceeds the balance due.");
+      if (paid + amountCents > total - invoice.writtenOffCents) throw new UserError("Payment exceeds the balance due.");
       await tx.payment.create({ data: { invoiceId, amountCents, method, reference: String(form.get("reference") || "").trim().slice(0, 100) || null } });
       const fullyPaid = paid + amountCents === total;
       await tx.invoice.update({ where: { id: invoiceId }, data: { status: fullyPaid ? "PAID" : "PARTIAL" } });
@@ -253,5 +254,37 @@ export async function recordPayment(invoiceId: string, form: FormData) {
     });
     revalidatePath(`/finance/invoices/${invoiceId}`);
     revalidatePath("/finance");
+  });
+}
+
+/**
+ * Closes an issued invoice without collecting the rest (discount, bad debt, rounding).
+ * The unpaid balance is kept as a write-off so balances read zero, and the technician's
+ * commission is earned on the invoice's labour lines as if it had been paid in full.
+ */
+export async function markInvoicePaid(invoiceId: string, form: FormData) {
+  return formAction(async () => {
+    const actor = await assertRole([Role.FINANCE]);
+    const reason = text(form.get("reason"), "Reason", 500);
+    const jobId = await serializable(async tx => {
+      const invoice = await tx.invoice.findUnique({ where: { id: invoiceId }, include: { items: true, payments: true } });
+      if (!invoice || invoice.status === "DRAFT") throw new UserError("Issue the invoice before marking it paid.");
+      if (invoice.status === "PAID") throw new UserError("This invoice is already paid.");
+      const total = invoice.items.reduce((sum, item) => sum + item.quantity * item.unitCents, 0);
+      const paid = invoice.payments.reduce((sum, payment) => sum + payment.amountCents, 0);
+      const balance = total - paid - invoice.writtenOffCents;
+      if (balance <= 0) throw new UserError("There is no balance left to settle.");
+      await tx.invoice.update({
+        where: { id: invoiceId },
+        data: { status: "PAID", writtenOffCents: invoice.writtenOffCents + balance, writeOffReason: reason, writtenOffAt: new Date(), writtenOffById: actor.id },
+      });
+      await recordCommission(tx, invoiceId);
+      return invoice.jobId;
+    });
+    revalidatePath(`/finance/invoices/${invoiceId}`);
+    revalidatePath("/finance");
+    revalidatePath("/finance/commissions");
+    revalidatePath("/dashboard");
+    revalidatePath(`/jobs/${jobId}`);
   });
 }

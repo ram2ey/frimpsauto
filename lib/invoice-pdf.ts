@@ -13,6 +13,7 @@ type PaymentForPdf = { amountCents: number; paidAt: Date; method: string; refere
 type InvoiceForPdf = {
   number: number;
   status: string;
+  writtenOffCents: number;
   createdAt: Date;
   issuedAt: Date | null;
   job: JobForPdf;
@@ -43,6 +44,8 @@ type DocumentForPdf = {
   paymentsHeading: string;
   totalLabel: string;
   paidLabel: string;
+  /** Amount closed without being collected (invoices marked paid with a balance). */
+  writtenOffCents?: number;
   balanceLabel: string;
   notes?: string | null;
   disclaimer?: string;
@@ -103,6 +106,7 @@ export function createInvoicePdf(invoice: InvoiceForPdf, business: BusinessForPd
     paymentsHeading: "PAYMENTS",
     totalLabel: "Total",
     paidLabel: "Paid",
+    writtenOffCents: invoice.writtenOffCents,
     balanceLabel: "Balance due",
   }, business);
 }
@@ -227,8 +231,14 @@ async function createDocumentPdf(doc: DocumentForPdf, business: BusinessForPdf):
   y += 22;
   write(doc.paidLabel, 370, y, 10); right(money(paid), 545, y, 10);
   y += 22;
+  const writtenOff = doc.writtenOffCents ?? 0;
+  if (writtenOff > 0) {
+    room(60);
+    write("Discount / written off", 370, y, 10); right(money(writtenOff), 545, y, 10);
+    y += 22;
+  }
   line(362, y - 10, 553, y - 10);
-  write(doc.balanceLabel, 370, y + 5, 11, true); right(money(total - paid), 545, y + 5, 11, true);
+  write(doc.balanceLabel, 370, y + 5, 11, true); right(money(total - paid - writtenOff), 545, y + 5, 11, true);
   y += 39;
   if (doc.notes?.trim()) {
     const noteLines = doc.notes.split(/\r?\n/).flatMap(value => (value.trim() ? wrap(value, 100) : [""]));

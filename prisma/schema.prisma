@@ -75,6 +75,7 @@ model User {
   commissions   Commission[]       @relation("CommissionTechnician")
   payoutsReceived CommissionPayout[] @relation("PayoutTechnician")
   payoutsMade   CommissionPayout[] @relation("PayoutPaidBy")
+  invoicesWrittenOff Invoice[]     @relation("InvoiceWrittenOffBy")
   assignedJobs  Job[]    @relation("AssignedTechnician")
   createdJobs   Job[]    @relation("JobCreator")
   uploads       Diagnostic[]
@@ -313,6 +314,12 @@ model Invoice {
   status      InvoiceStatus @default(DRAFT)
   issuedAt    DateTime?
   createdAt   DateTime      @default(now())
+  /// Balance finance closed without collecting when marking the invoice paid.
+  writtenOffCents Int       @default(0)
+  writeOffReason  String?
+  writtenOffAt    DateTime?
+  writtenOffById  String?
+  writtenOffBy    User?     @relation("InvoiceWrittenOffBy", fields: [writtenOffById], references: [id])
   job         Job           @relation(fields: [jobId], references: [id])
   items       InvoiceItem[]
   payments    Payment[]

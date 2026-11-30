@@ -3,7 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { paymentMethods } from "@/lib/payment-details";
 import { Role } from "@/generated/prisma/client";
-import { addLabor, issueInvoice, recordPayment } from "@/app/billing-actions";
+import { addLabor, issueInvoice, markInvoicePaid, recordPayment } from "@/app/billing-actions";
 import { requireRole } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { date, money } from "@/lib/format";
@@ -27,6 +27,7 @@ export default async function InvoiceDetail({ params }: { params: Promise<{ id: 
         commission: { include: { technician: { select: { name: true } }, payout: { select: { id: true, number: true } } } },
         items: { orderBy: { createdAt: "asc" } },
         payments: { orderBy: { paidAt: "desc" } },
+        writtenOffBy: { select: { name: true } },
       },
     }),
     db.businessProfile.findUnique({ where: { id: "primary" } }),
@@ -35,7 +36,8 @@ export default async function InvoiceDetail({ params }: { params: Promise<{ id: 
 
   const total = invoice.items.reduce((sum, item) => sum + item.quantity * item.unitCents, 0);
   const paid = invoice.payments.reduce((sum, payment) => sum + payment.amountCents, 0);
-  const balance = total - paid;
+  const writtenOff = invoice.writtenOffCents;
+  const balance = total - paid - writtenOff;
   const payment = paymentMethods(business);
   const { proforma } = invoice.job;
   const quoted = proforma?.items.reduce((sum, item) => sum + item.quantity * item.unitCents, 0) ?? 0;
@@ -271,6 +273,14 @@ export default async function InvoiceDetail({ params }: { params: Promise<{ id: 
             </table>
             {!invoice.payments.length && <div className="empty">No payments recorded.</div>}
           </div>
+          {writtenOff > 0 && (
+            <p className="notice" style={{ marginTop: 12, marginBottom: 0 }}>
+              <strong>Marked as paid with {money(writtenOff)} not collected</strong>
+              {invoice.writtenOffAt && <> on {date(invoice.writtenOffAt)}</>}
+              {invoice.writtenOffBy && <> by {invoice.writtenOffBy.name}</>}.
+              {invoice.writeOffReason && <> Reason: {invoice.writeOffReason}</>}
+            </p>
+          )}
         </section>
 
         {invoice.status !== "DRAFT" && balance > 0 && (
@@ -304,6 +314,21 @@ export default async function InvoiceDetail({ params }: { params: Promise<{ id: 
               </div>
               <SubmitButton pendingLabel="Recording payment..." style={{ alignSelf: "start" }}>
                 Record payment
+              </SubmitButton>
+            </form>
+            <div className="divider" />
+            <h3>Mark as paid</h3>
+            <p className="muted" style={{ margin: "0 0 8px", fontSize: "0.85rem" }}>
+              Close this invoice without collecting the remaining <strong>{money(balance)}</strong>, for example after a discount.
+              The amount is recorded as not collected, and the technician&apos;s commission is earned on the full labour.
+            </p>
+            <form action={markInvoicePaid.bind(null, id)} className="stack">
+              <div>
+                <label htmlFor="reason">Reason</label>
+                <input id="reason" name="reason" required maxLength={500} placeholder="e.g. Discount agreed with customer" />
+              </div>
+              <SubmitButton className="btn btn-secondary" pendingLabel="Marking as paid..." style={{ alignSelf: "start" }}>
+                Mark as paid
               </SubmitButton>
             </form>
           </section>

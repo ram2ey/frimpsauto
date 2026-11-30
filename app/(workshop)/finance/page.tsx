@@ -432,7 +432,7 @@ export default async function Finance({ searchParams }: { searchParams: Promise<
             <tbody>
               {invoices.map((invoice) => {
                 const total = invoice.items.reduce((s, i) => s + i.quantity * i.unitCents, 0);
-                const paid = invoice.payments.reduce((s, p) => s + p.amountCents, 0);
+                const balance = total - invoice.payments.reduce((s, p) => s + p.amountCents, 0) - invoice.writtenOffCents;
                 return (
                   <tr key={invoice.id}>
                     <td>
@@ -443,8 +443,8 @@ export default async function Finance({ searchParams }: { searchParams: Promise<
                     <td>#{String(invoice.job.number).padStart(5, "0")}</td>
                     <td>{invoice.job.customer.name}</td>
                     <td className="number">{money(total)}</td>
-                    <td className="number" style={{ fontWeight: total - paid > 0 ? 600 : "normal" }}>
-                      {money(total - paid)}
+                    <td className="number" style={{ fontWeight: balance > 0 ? 600 : "normal" }}>
+                      {money(balance)}
                     </td>
                     <td>
                       <span className={`pill ${invoice.status.toLowerCase()}`}>{invoice.status.toLowerCase()}</span>

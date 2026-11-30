@@ -74,7 +74,7 @@ export default async function JobDetail({
 
   const total = job.invoice?.items.reduce((sum, item) => sum + item.quantity * item.unitCents, 0) || 0;
   const paid = job.invoice?.payments.reduce((sum, payment) => sum + payment.amountCents, 0) || 0;
-  const balance = total - paid;
+  const balance = total - paid - (job.invoice?.writtenOffCents ?? 0);
 
   const checkedCount = job.checklist.filter(item => item.result).length;
   const totalCount = job.checklist.length;
