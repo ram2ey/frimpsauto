@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { Role } from "@/generated/prisma/client";
 import { formAction } from "@/lib/action";
-import { assertRole, clearSession, createSession, currentUser } from "@/lib/auth";
+import { assertRole, clearSession, createSession, currentPasswordHash, currentUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { UserError } from "@/lib/errors";
 import { text } from "@/lib/format";
@@ -103,12 +103,13 @@ export async function changePassword(form: FormData) {
   const currentPassword = String(form.get("currentPassword") ?? "");
   const newPassword = String(form.get("newPassword") ?? "");
   const confirmation = String(form.get("confirmPassword") ?? "");
-  if (!user.passwordHash || !(await compare(currentPassword, user.passwordHash))) {
+  const storedHash = await currentPasswordHash(user.id);
+  if (!storedHash || !(await compare(currentPassword, storedHash))) {
     redirect(`${destination}?error=Current%20password%20is%20incorrect`);
   }
   if (!validPassword(newPassword)) redirect(`${destination}?error=New%20password%20${PASSWORD_RULE}`);
   if (newPassword !== confirmation) redirect(`${destination}?error=Passwords%20do%20not%20match`);
-  if (await compare(newPassword, user.passwordHash)) redirect(`${destination}?error=Choose%20a%20different%20password`);
+  if (await compare(newPassword, storedHash)) redirect(`${destination}?error=Choose%20a%20different%20password`);
   const passwordHash = await hash(newPassword, 12);
   await db.$transaction(async tx => {
     await tx.user.update({ where: { id: user.id }, data: { passwordHash, mustChangePassword: false } });
@@ -130,7 +131,8 @@ export async function changeUsername(form: FormData) {
   if (user.mustChangePassword) redirect("/change-password");
   const account = accountPath(form, user.role);
   const currentPassword = String(form.get("currentPassword") ?? "");
-  if (!user.passwordHash || !(await compare(currentPassword, user.passwordHash))) redirect(`${account}?error=Current%20password%20is%20incorrect`);
+  const storedHash = await currentPasswordHash(user.id);
+  if (!storedHash || !(await compare(currentPassword, storedHash))) redirect(`${account}?error=Current%20password%20is%20incorrect`);
   let username: string;
   try {
     username = usernameFromForm(form.get("username"));

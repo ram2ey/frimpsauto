@@ -10,8 +10,9 @@ interface JobTabsProps {
   checklist: React.ReactNode;
   parts: React.ReactNode;
   diagnostics: React.ReactNode;
-  proforma: React.ReactNode;
-  billing: React.ReactNode;
+  /** Omitted for technicians: money stays with finance, so the tab and its content are never sent. */
+  proforma?: React.ReactNode;
+  billing?: React.ReactNode;
   counts: {
     checklist?: string;
     parts?: number;
@@ -41,25 +42,26 @@ export function JobTabs({
   counts,
   defaultTab = "overview",
 }: JobTabsProps) {
-  const [activeTab, setActiveTab] = useState<TabKey>(defaultTab);
+  const tabs = TABS.filter(tab => (tab.id === "proforma" ? proforma !== undefined : tab.id === "billing" ? billing !== undefined : true));
+  const [activeTab, setActiveTab] = useState<TabKey>(tabs.some(tab => tab.id === defaultTab) ? defaultTab : "overview");
 
   const handleKeyDown = (e: React.KeyboardEvent, index: number) => {
     let nextIndex = index;
     if (e.key === "ArrowRight" || e.key === "ArrowDown") {
-      nextIndex = (index + 1) % TABS.length;
+      nextIndex = (index + 1) % tabs.length;
       e.preventDefault();
     } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
-      nextIndex = (index - 1 + TABS.length) % TABS.length;
+      nextIndex = (index - 1 + tabs.length) % tabs.length;
       e.preventDefault();
     } else if (e.key === "Home") {
       nextIndex = 0;
       e.preventDefault();
     } else if (e.key === "End") {
-      nextIndex = TABS.length - 1;
+      nextIndex = tabs.length - 1;
       e.preventDefault();
     }
     if (nextIndex !== index) {
-      const nextTab = TABS[nextIndex].id;
+      const nextTab = tabs[nextIndex].id;
       setActiveTab(nextTab);
       document.getElementById(`tab-${nextTab}`)?.focus();
     }
@@ -87,7 +89,7 @@ export function JobTabs({
   return (
     <div className="job-workspace">
       <div className="job-tabs" role="tablist" aria-label="Job operational sections">
-        {TABS.map((tab, index) => {
+        {tabs.map((tab, index) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
           return (
@@ -151,7 +153,7 @@ export function JobTabs({
         {diagnostics}
       </div>
 
-      <div
+      {proforma !== undefined && <div
         id="panel-proforma"
         role="tabpanel"
         aria-labelledby="tab-proforma"
@@ -159,9 +161,9 @@ export function JobTabs({
         hidden={activeTab !== "proforma"}
       >
         {proforma}
-      </div>
+      </div>}
 
-      <div
+      {billing !== undefined && <div
         id="panel-billing"
         role="tabpanel"
         aria-labelledby="tab-billing"
@@ -169,7 +171,7 @@ export function JobTabs({
         hidden={activeTab !== "billing"}
       >
         {billing}
-      </div>
+      </div>}
     </div>
   );
 }

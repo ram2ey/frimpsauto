@@ -20,7 +20,15 @@ export async function currentUser() {
     include: { user: true },
   });
   if (!session || session.expiresAt < new Date() || !session.user.active) return null;
-  return session.user;
+  // Never hand the password hash to pages: the user object ends up in client components (mobile nav).
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { passwordHash, ...user } = session.user;
+  return user;
+}
+
+/** Only for actions that must check the current password. Never pass the result to a page. */
+export async function currentPasswordHash(userId: string) {
+  return (await db.user.findUnique({ where: { id: userId }, select: { passwordHash: true } }))?.passwordHash ?? null;
 }
 
 export async function requireUser() {

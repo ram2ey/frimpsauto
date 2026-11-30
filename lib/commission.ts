@@ -33,3 +33,20 @@ export async function recordCommission(tx: Prisma.TransactionClient, invoiceId: 
     },
   });
 }
+
+type CommissionCheck = {
+  items: { type: string; quantity: number; unitCents: number }[];
+  job: { technician: { name: string; commissionBps: number | null } | null };
+};
+
+/**
+ * Why a paid invoice has no commission, or null if it would earn one now
+ * (for example the technician's rate was set after the invoice was paid).
+ */
+export function missingCommissionReason(invoice: CommissionCheck) {
+  const technician = invoice.job.technician;
+  if (!technician) return "No technician was assigned to the job.";
+  if (!invoice.items.some(item => item.type === "LABOR" && item.quantity * item.unitCents > 0)) return "The invoice has no labour lines.";
+  if (!technician.commissionBps) return `${technician.name} has no commission rate set.`;
+  return null;
+}

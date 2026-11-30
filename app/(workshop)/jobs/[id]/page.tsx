@@ -46,6 +46,8 @@ export default async function JobDetail({
   });
   if (!job) notFound();
   const isFinance = user.role === Role.ADMIN || user.role === Role.FINANCE;
+  // Technicians never see what the customer is charged: no quote, invoice, balance or part prices.
+  const showMoney = user.role !== Role.TECHNICIAN;
   const quoted = job.proforma?.items.reduce((sum, item) => sum + item.quantity * item.unitCents, 0) || 0;
   const deposited = job.invoice?.payments.filter(payment => payment.isDeposit).reduce((sum, payment) => sum + payment.amountCents, 0) || 0;
 
@@ -145,8 +147,8 @@ export default async function JobDetail({
           checklist: totalCount > 0 ? `${checkedCount}/${totalCount}` : undefined,
           parts: job.partRequests.length,
           diagnostics: job.diagnostics.length,
-          proforma: job.proforma ? job.proforma.status.toLowerCase() : undefined,
-          billing: job.invoice ? money(balance) : undefined,
+          proforma: showMoney && job.proforma ? job.proforma.status.toLowerCase() : undefined,
+          billing: showMoney && job.invoice ? money(balance) : undefined,
         }}
         overview={
           <>
@@ -240,7 +242,7 @@ export default async function JobDetail({
                     <th>SKU</th>
                     <th>Requested</th>
                     <th>Issued</th>
-                    <th>Price</th>
+                    {showMoney && <th>Price</th>}
                     <th>Status</th>
                     <th>Note</th>
                   </tr>
@@ -252,7 +254,7 @@ export default async function JobDetail({
                       <td>{request.part.sku}</td>
                       <td>{request.requestedQty}</td>
                       <td>{request.issuedQty}</td>
-                      <td>{money(request.part.priceCents)}</td>
+                      {showMoney && <td>{money(request.part.priceCents)}</td>}
                       <td><span className={`pill ${request.status.toLowerCase()}`}>{request.status.toLowerCase()}</span></td>
                       <td>{request.note || request.decisionNote || "—"}</td>
                     </tr>
@@ -333,7 +335,7 @@ export default async function JobDetail({
             </section>
           </div>
         }
-        proforma={
+        proforma={showMoney ? (
           <section className="card mb">
             <div className="section-title">
               <h2>Proforma {job.proforma && proformaReference(job.proforma.number, job.proforma.revision)}</h2>
@@ -409,8 +411,8 @@ export default async function JobDetail({
               <p className="muted">Finance has not prepared a proforma for this job yet.</p>
             )}
           </section>
-        }
-        billing={
+        ) : undefined}
+        billing={showMoney ? (
           <section className="card mb">
             <div className="section-title">
               <h2>Invoice summary</h2>
@@ -475,7 +477,7 @@ export default async function JobDetail({
               <p className="muted">Finance will prepare the invoice when parts or labor are added.</p>
             )}
           </section>
-        }
+        ) : undefined}
       />
 
       {/* Completion Action */}

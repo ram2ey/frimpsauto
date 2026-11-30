@@ -8,6 +8,7 @@ import { assertRole } from "@/lib/auth";
 import { UserError } from "@/lib/errors";
 import { db } from "@/lib/db";
 import { text } from "@/lib/format";
+import { recordCommission } from "@/lib/commission";
 
 /** Pay rates are the owner's call, so only admins can set them. A blank rate means no commission. */
 export async function setCommissionRate(technicianId: string, form: FormData) {
@@ -46,5 +47,21 @@ export async function recordCommissionPayout(technicianId: string, form: FormDat
     revalidatePath("/finance/commissions");
     revalidatePath("/dashboard");
     redirect(`/finance/commissions/payouts/${payout.id}`);
+  });
+}
+
+/**
+ * Commission is normally fixed the moment an invoice is paid in full. Invoices paid while the
+ * technician had no rate (or before commissions existed) were skipped; this adds them at the
+ * technician's current rate. Invoices that still can't earn (no technician, no labour, no rate) are left alone.
+ */
+export async function addMissedCommissions() {
+  return formAction(async () => {
+    await assertRole([Role.FINANCE]);
+    const missed = await db.invoice.findMany({ where: { status: "PAID", commission: null }, select: { id: true } });
+    for (const invoice of missed) await serializable(tx => recordCommission(tx, invoice.id));
+    revalidatePath("/finance/commissions");
+    revalidatePath("/finance");
+    revalidatePath("/dashboard");
   });
 }

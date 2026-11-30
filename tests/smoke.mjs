@@ -137,13 +137,13 @@ async function main() {
   const technicianDashboard = await page("/dashboard", technicianCookie);
   const technicianMain = technicianDashboard.match(/<main\b[^>]*>[\s\S]*?<\/main>/)?.[0] || "";
   assert.match(technicianMain, new RegExp(`Smoke Customer ${suffix}`));
-  assert.match(technicianMain, /Assigned to you<\/div><div class="value">1<\/div>/);
+  assert.match(technicianMain, /My earnings/);
+  assert.doesNotMatch(technicianMain, /Recent job orders|Job status/);
   assert.doesNotMatch(technicianMain, /Outstanding|href="\/jobs\/new"/);
   const emptyDashboard = await page("/dashboard", otherTechnicianCookie);
   const emptyMain = emptyDashboard.match(/<main\b[^>]*>[\s\S]*?<\/main>/)?.[0] || "";
   assert.doesNotMatch(emptyMain, new RegExp(`Smoke Customer ${suffix}`));
-  assert.match(emptyMain, /No jobs have been assigned to you yet/);
-  assert.match(emptyMain, /Assigned to you<\/div><div class="value">0<\/div>/);
+  assert.match(emptyMain, /No open jobs assigned to you right now/);
   assert.match(await page("/dashboard", financeCookie), /Outstanding/);
   assert.match(await page("/dashboard", supervisorCookie), /New job/);
   assert.match(await page(`/jobs?q=TEST${suffix}`, technicianCookie), new RegExp(`Smoke Customer ${suffix}`));

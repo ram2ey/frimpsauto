@@ -1,9 +1,9 @@
 import Link from "next/link";
 import { Role } from "@/generated/prisma/client";
-import { recordCommissionPayout, setCommissionRate } from "@/app/commission-actions";
+import { addMissedCommissions, recordCommissionPayout, setCommissionRate } from "@/app/commission-actions";
 import { SubmitButton } from "@/components/submit-button";
 import { requireRole } from "@/lib/auth";
-import { ratePercent } from "@/lib/commission";
+import { missingCommissionReason, ratePercent } from "@/lib/commission";
 import { db } from "@/lib/db";
 import { date, money } from "@/lib/format";
 
@@ -16,13 +16,27 @@ export default async function Commissions({ searchParams }: { searchParams: Prom
   const now = new Date();
   const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 
-  const [technicians, owedByTech, paidByTech, earnedThisMonth, paidThisMonth] = await Promise.all([
+  const [technicians, owedByTech, paidByTech, earnedThisMonth, paidThisMonth, missedInvoices] = await Promise.all([
     db.user.findMany({ where: { role: Role.TECHNICIAN }, select: { id: true, name: true, active: true, commissionBps: true }, orderBy: [{ active: "desc" }, { name: "asc" }] }),
     db.commission.groupBy({ by: ["technicianId"], where: { payoutId: null }, _sum: { amountCents: true } }),
     db.commissionPayout.groupBy({ by: ["technicianId"], _sum: { amountCents: true } }),
     db.commission.aggregate({ where: { earnedAt: { gte: monthStart } }, _sum: { amountCents: true } }),
     db.commissionPayout.aggregate({ where: { paidAt: { gte: monthStart } }, _sum: { amountCents: true } }),
+    // Paid invoices that never earned a commission, so finance can see why.
+    db.invoice.findMany({
+      where: { status: "PAID", commission: null },
+      select: {
+        id: true,
+        number: true,
+        items: { select: { type: true, quantity: true, unitCents: true } },
+        job: { select: { id: true, number: true, technician: { select: { name: true, commissionBps: true } } } },
+      },
+      orderBy: { number: "desc" },
+      take: 100,
+    }),
   ]);
+  const missed = missedInvoices.map(invoice => ({ ...invoice, reason: missingCommissionReason(invoice) }));
+  const fixable = missed.filter(invoice => !invoice.reason).length;
   const owed = new Map(owedByTech.map(row => [row.technicianId, row._sum.amountCents ?? 0]));
   const paidOut = new Map(paidByTech.map(row => [row.technicianId, row._sum.amountCents ?? 0]));
   const totalOwed = [...owed.values()].reduce((sum, value) => sum + value, 0);
@@ -124,6 +138,48 @@ export default async function Commissions({ searchParams }: { searchParams: Prom
           {!technicians.length && <div className="empty">No technician accounts yet.</div>}
         </div>
       </section>
+
+      {!!missed.length && (
+        <section className="card mb" aria-labelledby="missed-heading">
+          <div className="section-title">
+            <div>
+              <h2 id="missed-heading">Paid invoices with no commission</h2>
+              <p className="subtitle" style={{ fontSize: "0.78rem", marginTop: 2 }}>
+                Commission is fixed when an invoice is paid in full. These were paid when it couldn&apos;t be worked out.
+              </p>
+            </div>
+            {fixable > 0 && (
+              <form action={addMissedCommissions}>
+                <SubmitButton className="btn btn-teal btn-small" pendingLabel="Adding...">
+                  Add {fixable} missed {fixable === 1 ? "commission" : "commissions"} at current rates
+                </SubmitButton>
+              </form>
+            )}
+          </div>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th scope="col">Invoice</th>
+                  <th scope="col">Job</th>
+                  <th scope="col">Technician</th>
+                  <th scope="col">Why there is no commission</th>
+                </tr>
+              </thead>
+              <tbody>
+                {missed.map(invoice => (
+                  <tr key={invoice.id}>
+                    <td><Link className="text-link" href={`/finance/invoices/${invoice.id}`}>INV-{String(invoice.number).padStart(5, "0")}</Link></td>
+                    <td><Link className="text-link" href={`/jobs/${invoice.job.id}`}>#{String(invoice.job.number).padStart(5, "0")}</Link></td>
+                    <td>{invoice.job.technician?.name ?? <span className="muted">Unassigned</span>}</td>
+                    <td>{invoice.reason ?? <span className="pill partial">can be added now</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {selected && (
         <>

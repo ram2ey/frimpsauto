@@ -4,7 +4,7 @@ import { MessageSquare, LogIn, ArrowRight } from "lucide-react";
 import { Role, User } from "@/generated/prisma/client";
 
 interface LandingHeaderProps {
-  user: User | null;
+  user: Pick<User, "role" | "name"> | null;
   phone?: string | null;
 }
 

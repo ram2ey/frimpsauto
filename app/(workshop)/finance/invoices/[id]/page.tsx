@@ -8,7 +8,7 @@ import { requireRole } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { date, money } from "@/lib/format";
 import { proformaReference } from "@/lib/invoice-pdf";
-import { ratePercent } from "@/lib/commission";
+import { missingCommissionReason, ratePercent } from "@/lib/commission";
 import { invoiceFilename, invoiceShareText } from "@/lib/share-text";
 import { SharePdfButton } from "@/components/share-pdf-button";
 import { InvoiceLineItems } from "@/components/invoice-line-items";
@@ -23,7 +23,7 @@ export default async function InvoiceDetail({ params }: { params: Promise<{ id: 
     db.invoice.findUnique({
       where: { id },
       include: {
-        job: { include: { customer: true, vehicle: { include: { model: true } }, proforma: { include: { items: true } }, technician: { select: { name: true } } } },
+        job: { include: { customer: true, vehicle: { include: { model: true } }, proforma: { include: { items: true } }, technician: { select: { name: true, commissionBps: true } } } },
         commission: { include: { technician: { select: { name: true } }, payout: { select: { id: true, number: true } } } },
         items: { orderBy: { createdAt: "asc" } },
         payments: { orderBy: { paidAt: "desc" } },
@@ -144,6 +144,11 @@ export default async function InvoiceDetail({ params }: { params: Promise<{ id: 
       ) : invoice.status !== "PAID" && invoice.job.technician ? (
         <p className="muted no-print mb" style={{ fontSize: "0.85rem" }}>
           {invoice.job.technician.name} earns commission on this invoice&apos;s labour lines once it is paid in full.
+        </p>
+      ) : invoice.status === "PAID" ? (
+        <p className="muted no-print mb" style={{ fontSize: "0.85rem" }}>
+          No technician commission on this invoice: {missingCommissionReason(invoice) ?? "it was paid before a rate was set."}{" "}
+          <Link className="text-link" href="/finance/commissions">Technician commissions</Link>
         </p>
       ) : null}
 
