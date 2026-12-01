@@ -162,7 +162,9 @@ export default async function JobDetail({
             canEditWorkNotes={canEditWorkNotes}
             technician={
               edit ? (
-                <form action={assignTechnician.bind(null, id)} className="inline-form">
+                // Keyed on the saved technician: React resets a form after its action runs, and a reset
+                // <select> falls back to the value it was first drawn with (the old technician).
+                <form key={job.technicianId ?? "unassigned"} action={assignTechnician.bind(null, id)} className="inline-form">
                   <div style={{ flex: 1, minWidth: 180 }}>
                     <label htmlFor="technicianId">Assigned technician</label>
                     <select id="technicianId" name="technicianId" defaultValue={job.technicianId || ""}>

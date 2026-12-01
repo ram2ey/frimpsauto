@@ -56,7 +56,9 @@ export function JobIssues({ jobId, issues, workNotes, canManageList, canReport, 
       {!issues.length ? (
         <p className="muted">{canManageList ? "No issues listed yet. Add them below for the technician." : "The supervisor has not listed any issues for this job yet."}</p>
       ) : canReport ? (
-        <form action={saveIssueReport.bind(null, jobId)} className="stack">
+        // Keyed on the saved results so the dropdowns redraw with them after saving. Without this React's
+        // post-action form reset puts each <select> back to its first-drawn value, and a second save wipes results.
+        <form key={issues.map(issue => `${issue.id}:${issue.status ?? ""}`).join("|")} action={saveIssueReport.bind(null, jobId)} className="stack">
           <div className="table-wrap">
             <table className="table">
               <thead>

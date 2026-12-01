@@ -126,7 +126,7 @@ export function StaffRowActions({
             </button>
           </div>
 
-          <form action={updateStaff.bind(null, member.id)} className="stack" style={{ gap: 14 }}>
+          <form key={member.role} action={updateStaff.bind(null, member.id)} className="stack" style={{ gap: 14 }}>
             <div>
               <label htmlFor={`edit-name-${member.id}`}>Full name</label>
               <input
