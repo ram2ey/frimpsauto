@@ -3,11 +3,11 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { Role } from "@/generated/prisma/client";
-import { formAction, serializable } from "@/lib/action";
+import { formAction, serializable, success } from "@/lib/action";
 import { assertRole } from "@/lib/auth";
 import { UserError } from "@/lib/errors";
 import { db } from "@/lib/db";
-import { text } from "@/lib/format";
+import { money, plural, text } from "@/lib/format";
 import { recordCommission } from "@/lib/commission";
 
 /** Pay rates are the owner's call, so only admins can set them. A blank rate means no commission. */
@@ -24,6 +24,11 @@ export async function setCommissionRate(technicianId: string, form: FormData) {
     const technician = await db.user.findUnique({ where: { id: technicianId } });
     if (!technician || technician.role !== Role.TECHNICIAN) throw new UserError("Only technicians earn commission.");
     await db.user.update({ where: { id: technicianId }, data: { commissionBps } });
+    await success(
+      commissionBps == null
+        ? `${technician.name} no longer earns commission.`
+        : `${technician.name} now earns ${commissionBps / 100}% of labour on invoices paid in full from now on.`,
+    );
     revalidatePath("/finance/commissions");
   });
 }
@@ -42,8 +47,9 @@ export async function recordCommissionPayout(technicianId: string, form: FormDat
       const amountCents = commissions.reduce((sum, commission) => sum + commission.amountCents, 0);
       const created = await tx.commissionPayout.create({ data: { technicianId, amountCents, method, reference, note, paidById: actor.id } });
       await tx.commission.updateMany({ where: { id: { in: ids }, payoutId: null }, data: { payoutId: created.id } });
-      return created;
+      return { ...created, count: commissions.length };
     });
+    await success(`Paid ${money(payout.amountCents)} to the technician by ${method} for ${plural(payout.count, "job")}.`);
     revalidatePath("/finance/commissions");
     revalidatePath("/dashboard");
     redirect(`/finance/commissions/payouts/${payout.id}`);
@@ -60,6 +66,12 @@ export async function addMissedCommissions() {
     await assertRole([Role.FINANCE]);
     const missed = await db.invoice.findMany({ where: { status: "PAID", commission: null }, select: { id: true } });
     for (const invoice of missed) await serializable(tx => recordCommission(tx, invoice.id));
+    const added = await db.commission.findMany({ where: { invoiceId: { in: missed.map(invoice => invoice.id) } }, select: { amountCents: true } });
+    await success(
+      added.length
+        ? `Added ${plural(added.length, "missed commission")} worth ${money(added.reduce((sum, row) => sum + row.amountCents, 0))}.`
+        : "No commissions could be added. Check the reasons in the list.",
+    );
     revalidatePath("/finance/commissions");
     revalidatePath("/finance");
     revalidatePath("/dashboard");

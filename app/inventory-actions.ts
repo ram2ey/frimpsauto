@@ -2,11 +2,11 @@
 
 import { revalidatePath } from "next/cache";
 import { Location, Role } from "@/generated/prisma/client";
-import { formAction, serializable } from "@/lib/action";
+import { formAction, serializable, success } from "@/lib/action";
 import { assertRole } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { UserError } from "@/lib/errors";
-import { amountFromForm, positiveInt, text } from "@/lib/format";
+import { amountFromForm, jobRef, money, plural, positiveInt, text } from "@/lib/format";
 
 /** Can record stock at their own location (deliveries, shelf reorder levels). */
 const stockKeepers = [Role.FINANCE, Role.SHOP_STAFF];
@@ -89,13 +89,16 @@ export async function updatePart(partId: string, form: FormData) {
     await assertRole(financeOnly);
     const priceCents = amountFromForm(form.get("price"));
     if (priceCents < 1) throw new UserError("Price must be greater than zero.");
+    const name = text(form.get("name"), "Part name", 160);
+    const active = form.get("active") === "on";
     await db.part.update({ where: { id: partId }, data: {
-      name: text(form.get("name"), "Part name", 160),
+      name,
       priceCents,
       reorderLevel: nonNegativeInt(form.get("reorderLevel"), "Bay reorder level"),
       shopReorderLevel: nonNegativeInt(form.get("shopReorderLevel"), "Shop reorder level"),
-      active: form.get("active") === "on",
+      active,
     } });
+    await success(`${name} saved. Price ${money(priceCents)}${active ? "" : "; hidden from new requests and sales"}.`);
     revalidatePath("/inventory");
     revalidatePath(`/inventory/${partId}`);
     revalidatePath("/shop");
@@ -108,7 +111,9 @@ export async function setShopReorderLevel(form: FormData) {
   return formAction(async () => {
     await assertRole(stockKeepers);
     const partId = text(form.get("partId"), "Part", 60);
-    await db.part.update({ where: { id: partId }, data: { shopReorderLevel: nonNegativeInt(form.get("shopReorderLevel"), "Shelf reorder level") } });
+    const level = nonNegativeInt(form.get("shopReorderLevel"), "Shelf reorder level");
+    const part = await db.part.update({ where: { id: partId }, data: { shopReorderLevel: level } });
+    await success(`${part.name}: shelf alert now shows at ${level} or fewer.`);
     revalidatePath("/shop");
     revalidatePath("/shop/inventory");
     revalidatePath("/inventory");
@@ -127,7 +132,7 @@ export async function adjustStock(partId: string, form: FormData) {
     const location = rawLoc === Location.RETAIL_SHOP || actor.role === Role.SHOP_STAFF ? Location.RETAIL_SHOP : Location.WORKSHOP;
     const isShop = location === Location.RETAIL_SHOP;
 
-    await db.$transaction(async tx => {
+    const after = await db.$transaction(async tx => {
       if (isShop) {
         if (delta < 0) {
           const updated = await tx.part.updateMany({ where: { id: partId, shopStockQty: { gte: -delta } }, data: { shopStockQty: { increment: delta } } });
@@ -152,7 +157,9 @@ export async function adjustStock(partId: string, form: FormData) {
           reason,
         },
       });
+      return tx.part.findUniqueOrThrow({ where: { id: partId }, select: { name: true, stockQty: true, shopStockQty: true } });
     });
+    await success(`${after.name}: ${delta > 0 ? `added ${delta}` : `removed ${-delta}`} at the ${isShop ? "shop" : "workshop"}. Now ${isShop ? after.shopStockQty : after.stockQty} in stock there.`);
     revalidatePath("/inventory");
     revalidatePath(`/inventory/${partId}`);
     revalidatePath("/shop");
@@ -166,7 +173,7 @@ export async function decidePartRequest(requestId: string, form: FormData) {
     const decision = String(form.get("decision"));
     if (decision !== "APPROVED" && decision !== "REJECTED") throw new UserError("Invalid decision.");
     const request = await serializable(async tx => {
-      const found = await tx.partRequest.findUnique({ where: { id: requestId } });
+      const found = await tx.partRequest.findUnique({ where: { id: requestId }, include: { part: { select: { name: true } }, job: { select: { number: true } } } });
       if (!found || found.status !== "REQUESTED") throw new UserError("This request has already been processed.");
       await tx.partRequest.update({ where: { id: requestId }, data: { status: decision, decidedAt: new Date(), decisionNote: String(form.get("note") || "").trim().slice(0, 500) || null } });
       if (decision === "REJECTED") {
@@ -178,6 +185,11 @@ export async function decidePartRequest(requestId: string, form: FormData) {
       }
       return found;
     });
+    await success(
+      decision === "APPROVED"
+        ? `Approved ${request.requestedQty} × ${request.part.name} for job ${jobRef(request.job.number)}. Issue it when it leaves the store.`
+        : `Rejected ${request.part.name} for job ${jobRef(request.job.number)}.`,
+    );
     revalidatePath("/finance");
     revalidatePath(`/jobs/${request.jobId}`);
   });
@@ -214,6 +226,7 @@ export async function issuePart(requestId: string, form: FormData) {
       }
       return request;
     });
+    await success(`Issued ${plural(quantity, "unit")} of ${request.part.name} to job ${jobRef(request.job.number)} and added to its invoice.`);
     revalidatePath("/finance");
     revalidatePath("/inventory");
     revalidatePath(`/jobs/${request.jobId}`);

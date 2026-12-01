@@ -1,21 +1,28 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { X } from "lucide-react";
+import { CircleCheck, CircleX, X } from "lucide-react";
 
 const COOKIE = "frimps_flash";
+const SUCCESS_MS = 5000;
 
-function parse(raw: string | undefined) {
+type Flash = { message: string; kind: "success" | "error"; at: number };
+
+function parse(raw: string | undefined): Flash | null {
   if (!raw) return null;
   try {
-    const value = JSON.parse(decodeURIComponent(raw)) as { message?: unknown; at?: unknown };
-    return typeof value.message === "string" ? { message: value.message, at: Number(value.at) || 0 } : null;
+    const value = JSON.parse(decodeURIComponent(raw)) as { message?: unknown; kind?: unknown; at?: unknown };
+    if (typeof value.message !== "string") return null;
+    return { message: value.message, kind: value.kind === "success" ? "success" : "error", at: Number(value.at) || 0 };
   } catch {
     return null;
   }
 }
 
-/** Shows an error left by a server action (see lib/action.ts) and clears it. */
+/**
+ * Shows the result left by a server action (see lib/action.ts) and clears it.
+ * Errors stay until dismissed; successes fade after a few seconds.
+ */
 export function FlashMessage({ raw }: { raw?: string }) {
   const flash = parse(raw);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
@@ -24,10 +31,22 @@ export function FlashMessage({ raw }: { raw?: string }) {
     if (raw) document.cookie = `${COOKIE}=; Max-Age=0; path=/`;
   }, [raw]);
 
+  useEffect(() => {
+    if (flash?.kind !== "success") return;
+    const timer = setTimeout(() => setDismissedAt(flash.at), SUCCESS_MS);
+    return () => clearTimeout(timer);
+  }, [flash?.kind, flash?.at]);
+
   if (!flash || dismissedAt === flash.at) return null;
+  const ok = flash.kind === "success";
+  const Icon = ok ? CircleCheck : CircleX;
   return (
-    <div className="notice flash-message" role="alert" style={{ margin: "16px 24px 0", display: "flex", gap: 12, alignItems: "start" }}>
-      <span style={{ flex: 1 }}>{flash.message}</span>
+    <div className={`flash-message flash-${flash.kind}`} role={ok ? "status" : "alert"} aria-live={ok ? "polite" : "assertive"}>
+      <Icon size={18} aria-hidden="true" className="flash-icon" />
+      <span style={{ flex: 1 }}>
+        <span className="sr-only">{ok ? "Done: " : "Not saved: "}</span>
+        {flash.message}
+      </span>
       <button type="button" className="icon-button" aria-label="Dismiss" onClick={() => setDismissedAt(flash.at)}>
         <X size={16} aria-hidden="true" />
       </button>

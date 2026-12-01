@@ -3,11 +3,15 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { Role, type Prisma } from "@/generated/prisma/client";
-import { formAction, resultAction, serializable } from "@/lib/action";
+import { formAction, resultAction, serializable, success } from "@/lib/action";
 import { assertRole } from "@/lib/auth";
 import { UserError } from "@/lib/errors";
 import { db } from "@/lib/db";
-import { amountFromForm, positiveInt, text } from "@/lib/format";
+import { amountFromForm, money, positiveInt, text } from "@/lib/format";
+
+/** Added to a success message when the edit reopened a quote the customer had already seen. */
+const revisionNote = (before: { status: string; revision: number }) =>
+  before.status === "DRAFT" ? "" : ` The customer had already seen it, so this is now revision ${before.revision + 1} (draft).`;
 
 const DEFAULT_VALID_DAYS = 14;
 const LINE_TYPES = ["PART", "LABOR", "ITEM"] as const;
@@ -68,6 +72,7 @@ export async function addProformaLine(proformaId: string, form: FormData) {
       await tx.proformaItem.create({ data: { proformaId, quantity, ...data } });
       return found;
     });
+    await success(`Added "${data.description}": ${quantity} × ${money(data.unitCents)}.${revisionNote(proforma)}`);
     refresh(proformaId, proforma.jobId);
   });
 }
@@ -85,6 +90,7 @@ export async function updateProformaLine(itemId: string, form: FormData) {
       await tx.proformaItem.update({ where: { id: itemId }, data: { description, quantity, unitCents } });
       return found;
     });
+    await success(`Line updated: "${description}", ${quantity} × ${money(unitCents)}.${revisionNote(proforma)}`);
     refresh(proforma.id, proforma.jobId);
   });
 }
@@ -97,8 +103,9 @@ export async function removeProformaLine(itemId: string) {
       if (!item) throw new UserError("That line no longer exists.");
       const found = await reopenForEdit(tx, item.proformaId);
       await tx.proformaItem.delete({ where: { id: itemId } });
-      return found;
+      return { ...found, removed: item.description };
     });
+    await success(`Removed "${proforma.removed}" from the quote.${revisionNote(proforma)}`);
     refresh(proforma.id, proforma.jobId);
   });
 }
@@ -120,8 +127,9 @@ export async function updateProformaDetails(proformaId: string, form: FormData) 
       const changed = found.notes !== notes || found.validUntil?.getTime() !== validUntil?.getTime();
       if (changed) await reopenForEdit(tx, proformaId);
       await tx.proforma.update({ where: { id: proformaId }, data: { validUntil, notes } });
-      return found;
+      return { ...found, changed };
     });
+    await success(proforma.changed ? `Quote details saved.${revisionNote(proforma)}` : "No changes to save.");
     refresh(proformaId, proforma.jobId);
   });
 }
@@ -148,6 +156,9 @@ export async function setProformaStatus(proformaId: string, form: FormData) {
       });
       return found;
     });
+    await success(
+      status === "SENT" ? "Quote marked as sent to the customer." : status === "ACCEPTED" ? "Quote marked as accepted. Work can go ahead." : "Quote marked as declined.",
+    );
     refresh(proformaId, proforma.jobId);
   });
 }
@@ -172,8 +183,9 @@ export async function recordDeposit(proformaId: string, form: FormData) {
       const deposited = invoice.payments.reduce((sum, payment) => sum + payment.amountCents, 0);
       if (deposited + amountCents > quoted) throw new UserError("Deposits cannot exceed the proforma total.");
       await tx.payment.create({ data: { invoiceId: invoice.id, amountCents, method, reference, isDeposit: true } });
-      return { jobId: proforma.jobId, invoiceId: invoice.id };
+      return { jobId: proforma.jobId, invoiceId: invoice.id, remaining: quoted - deposited - amountCents };
     });
+    await success(`Deposit of ${money(amountCents)} by ${method} recorded. It will count toward the invoice. ${money(result.remaining)} of the quote is still to pay.`);
     refresh(proformaId, result.jobId);
     revalidatePath(`/finance/invoices/${result.invoiceId}`);
   });

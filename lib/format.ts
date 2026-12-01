@@ -29,3 +29,9 @@ export function text(value: FormDataEntryValue | null, label: string, max = 500)
   if (!result || result.length > max) throw new UserError(`${label} is required (maximum ${max} characters).`);
   return result;
 }
+
+/** "#00087" */
+export const jobRef = (number: number) => `#${String(number).padStart(5, "0")}`;
+
+/** "1 issue" / "3 issues" */
+export const plural = (count: number, word: string, many = `${word}s`) => `${count} ${count === 1 ? word : many}`;

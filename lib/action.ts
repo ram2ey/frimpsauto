@@ -49,13 +49,24 @@ export async function serializable<T>(fn: (tx: Prisma.TransactionClient) => Prom
   }
 }
 
-async function flash(message: string) {
-  (await cookies()).set(FLASH_COOKIE, encodeURIComponent(JSON.stringify({ message, at: Date.now() })), {
+export type FlashKind = "success" | "error";
+
+async function flash(message: string, kind: FlashKind = "error") {
+  (await cookies()).set(FLASH_COOKIE, encodeURIComponent(JSON.stringify({ message, kind, at: Date.now() })), {
     path: "/",
     maxAge: 60,
     sameSite: "lax",
     secure: process.env.NODE_ENV === "production",
   });
+}
+
+/**
+ * Shows a green banner after the action finishes. Call it as the last step of a save, once
+ * everything has been written, and say what happened ("Job #00087 assigned to Paul"), not just "Saved".
+ * Works before a redirect() too.
+ */
+export async function success(message: string) {
+  await flash(message, "success");
 }
 
 /**

@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { Role } from "@/generated/prisma/client";
-import { formAction } from "@/lib/action";
+import { formAction, success } from "@/lib/action";
 import { assertRole } from "@/lib/auth";
 import { UserError } from "@/lib/errors";
 import { db } from "@/lib/db";
@@ -18,6 +18,7 @@ export async function createTemplate(form: FormData) {
     const items = String(form.get("items") || "").split(/\r?\n/).map(value => value.trim()).filter(Boolean);
     if (!items.length || items.length > 100 || items.some(item => item.length > 200)) throw new UserError("Enter 1 to 100 checklist items, each under 200 characters.");
     await db.checklistTemplate.create({ data: { name, items: { create: items.map((label, sortOrder) => ({ label, sortOrder })) } } });
+    await success(`Checklist "${name}" created with ${items.length} items.`);
     revalidatePath("/checklists");
   });
 }
@@ -33,6 +34,7 @@ export async function updateTemplate(templateId: string, form: FormData) {
       await tx.checklistTemplateItem.deleteMany({ where: { templateId } });
       await tx.checklistTemplateItem.createMany({ data: items.map((label, sortOrder) => ({ templateId, label, sortOrder })) });
     });
+    await success(`Checklist "${name}" saved with ${items.length} items. New jobs will use it; existing jobs keep their checklist.`);
     revalidatePath("/checklists");
   });
 }

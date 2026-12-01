@@ -3,11 +3,13 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { Location, Role } from "@/generated/prisma/client";
-import { formAction, resultAction, serializable } from "@/lib/action";
+import { formAction, resultAction, serializable, success } from "@/lib/action";
 import { assertRole } from "@/lib/auth";
 import { UserError } from "@/lib/errors";
 import { db } from "@/lib/db";
-import { amountFromForm, positiveInt, text } from "@/lib/format";
+import { amountFromForm, money, positiveInt, text } from "@/lib/format";
+
+const invoiceRef = (number: number) => `INV-${String(number).padStart(5, "0")}`;
 import { recordCommission } from "@/lib/commission";
 
 export async function ensureInvoice(jobId: string) {
@@ -38,6 +40,7 @@ export async function addLabor(invoiceId: string, form: FormData) {
       if (!invoice || invoice.status !== "DRAFT") throw new UserError("Only draft invoices can be edited.");
       await tx.invoiceItem.create({ data: { invoiceId, type, description, quantity, unitCents } });
     });
+    await success(`Added "${description}": ${quantity} × ${money(unitCents)} = ${money(quantity * unitCents)}.`);
     revalidatePath(`/finance/invoices/${invoiceId}`);
     revalidatePath("/finance");
   });
@@ -55,6 +58,7 @@ export async function updateLabor(itemId: string, form: FormData) {
       await tx.invoiceItem.update({ where: { id: itemId }, data: { description, quantity, unitCents } });
       return found;
     });
+    await success(`Line updated: "${description}", ${quantity} × ${money(unitCents)}.`);
     revalidatePath(`/finance/invoices/${item.invoiceId}`);
     revalidatePath("/finance");
   });
@@ -69,6 +73,7 @@ export async function removeLabor(itemId: string) {
       await tx.invoiceItem.delete({ where: { id: itemId } });
       return found;
     });
+    await success(`Removed "${item.description}" from the invoice.`);
     revalidatePath(`/finance/invoices/${item.invoiceId}`);
     revalidatePath("/finance");
   });
@@ -152,6 +157,7 @@ export async function updatePartItem(itemId: string, form: FormData) {
       return found;
     });
 
+    await success(`Part line updated: "${description}", ${newQty} × ${money(unitCents)}. Workshop stock adjusted to match.`);
     revalidatePath(`/finance/invoices/${item.invoiceId}`);
     revalidatePath("/finance");
     revalidatePath("/inventory");
@@ -206,6 +212,7 @@ export async function returnPartItem(itemId: string, form?: FormData) {
       return found;
     });
 
+    await success(`"${item.description}" removed from the invoice and ${item.quantity} returned to workshop stock.`);
     revalidatePath(`/finance/invoices/${item.invoiceId}`);
     revalidatePath("/finance");
     revalidatePath("/inventory");
@@ -216,7 +223,7 @@ export async function returnPartItem(itemId: string, form?: FormData) {
 export async function issueInvoice(invoiceId: string) {
   return formAction(async () => {
     await assertRole([Role.FINANCE]);
-    await serializable(async tx => {
+    const issued = await serializable(async tx => {
       const invoice = await tx.invoice.findUnique({ where: { id: invoiceId }, include: { job: true, items: true, payments: true } });
       if (!invoice || invoice.status !== "DRAFT") throw new UserError("Invoice is not a draft.");
       if (invoice.job.status !== "COMPLETED") throw new UserError("The supervisor must close the job before the invoice is issued.");
@@ -228,7 +235,15 @@ export async function issueInvoice(invoiceId: string) {
       const status = paid > 0 && paid === total ? "PAID" : paid > 0 ? "PARTIAL" : "ISSUED";
       await tx.invoice.update({ where: { id: invoiceId }, data: { status, issuedAt: new Date() } });
       if (status === "PAID") await recordCommission(tx, invoiceId);
+      return { number: invoice.number, status, total, paid };
     });
+    await success(
+      issued.status === "PAID"
+        ? `${invoiceRef(issued.number)} issued for ${money(issued.total)}. Deposits cover it in full, so it is marked paid.`
+        : issued.status === "PARTIAL"
+          ? `${invoiceRef(issued.number)} issued for ${money(issued.total)}. Deposit of ${money(issued.paid)} counted; ${money(issued.total - issued.paid)} still due.`
+          : `${invoiceRef(issued.number)} issued for ${money(issued.total)}. You can now record payments and share it.`,
+    );
     revalidatePath(`/finance/invoices/${invoiceId}`);
     revalidatePath("/finance");
   });
@@ -240,7 +255,7 @@ export async function recordPayment(invoiceId: string, form: FormData) {
     const amountCents = amountFromForm(form.get("amount"));
     if (amountCents <= 0) throw new UserError("Payment must be greater than zero.");
     const method = text(form.get("method"), "Payment method", 50);
-    await serializable(async tx => {
+    const result = await serializable(async tx => {
       const invoice = await tx.invoice.findUnique({ where: { id: invoiceId }, include: { items: true, payments: true } });
       if (!invoice || invoice.status === "DRAFT") throw new UserError("Issue the invoice before recording payment.");
       if (invoice.status === "PAID") throw new UserError("This invoice is already paid.");
@@ -251,7 +266,9 @@ export async function recordPayment(invoiceId: string, form: FormData) {
       const fullyPaid = paid + amountCents === total;
       await tx.invoice.update({ where: { id: invoiceId }, data: { status: fullyPaid ? "PAID" : "PARTIAL" } });
       if (fullyPaid) await recordCommission(tx, invoiceId);
+      return { fullyPaid, balance: total - paid - amountCents - invoice.writtenOffCents };
     });
+    await success(`Payment of ${money(amountCents)} by ${method} recorded. ${result.fullyPaid ? "The invoice is now paid in full." : `Balance still due: ${money(result.balance)}.`}`);
     revalidatePath(`/finance/invoices/${invoiceId}`);
     revalidatePath("/finance");
   });
@@ -266,7 +283,7 @@ export async function markInvoicePaid(invoiceId: string, form: FormData) {
   return formAction(async () => {
     const actor = await assertRole([Role.FINANCE]);
     const reason = text(form.get("reason"), "Reason", 500);
-    const jobId = await serializable(async tx => {
+    const closed = await serializable(async tx => {
       const invoice = await tx.invoice.findUnique({ where: { id: invoiceId }, include: { items: true, payments: true } });
       if (!invoice || invoice.status === "DRAFT") throw new UserError("Issue the invoice before marking it paid.");
       if (invoice.status === "PAID") throw new UserError("This invoice is already paid.");
@@ -279,8 +296,10 @@ export async function markInvoicePaid(invoiceId: string, form: FormData) {
         data: { status: "PAID", writtenOffCents: invoice.writtenOffCents + balance, writeOffReason: reason, writtenOffAt: new Date(), writtenOffById: actor.id },
       });
       await recordCommission(tx, invoiceId);
-      return invoice.jobId;
+      return { jobId: invoice.jobId, number: invoice.number, balance };
     });
+    await success(`${invoiceRef(closed.number)} marked as paid. ${money(closed.balance)} written off.`);
+    const jobId = closed.jobId;
     revalidatePath(`/finance/invoices/${invoiceId}`);
     revalidatePath("/finance");
     revalidatePath("/finance/commissions");

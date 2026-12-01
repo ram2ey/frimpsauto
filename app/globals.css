@@ -180,6 +180,14 @@ button:disabled[aria-busy="true"] {
 .detail-list dd { margin: 0; font-weight: 500; overflow-wrap: anywhere; }
 .empty { padding: 40px 20px; text-align: center; color: var(--muted); font-size: .86rem; line-height: 1.6; }
 .notice { background: #fff4e5; border: 1px solid #e9d3ae; color: #755019; padding: 14px 17px; border-radius: 0; margin-bottom: 18px; font-size: .85rem; line-height: 1.6; overflow-wrap: anywhere; }
+.notice.success { background: #e4f1e7; border-color: #a9cfb4; color: #245236; }
+/* Result banner after a save: pinned to the top of the screen so it is seen on phones too. */
+.flash-message { position: sticky; top: 8px; z-index: 40; display: flex; gap: 10px; align-items: flex-start; margin: 16px 24px 0; padding: 12px 14px; border: 1px solid; font-size: .9rem; line-height: 1.5; box-shadow: 0 10px 24px -18px rgba(18, 50, 75, .5); overflow-wrap: anywhere; }
+.flash-message .flash-icon { flex-shrink: 0; margin-top: 2px; }
+.flash-message .icon-button { color: inherit; }
+.flash-success { background: #e4f1e7; border-color: #a9cfb4; color: #245236; }
+.flash-error { background: #fbe9e9; border-color: #e3b3b3; color: #8a2626; }
+@media (max-width: 719px) { .flash-message { margin: 10px 12px 0; } }
 .success { background: #e6f4ea; border-color: #bfdac9; color: #286242; }
 .inline-form { display: flex; gap: 8px; align-items: end; }
 .inline-form > * { min-width: 0; }

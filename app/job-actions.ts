@@ -4,11 +4,11 @@ import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { JobStatus, Role } from "@/generated/prisma/client";
-import { formAction, serializable } from "@/lib/action";
+import { formAction, serializable, success } from "@/lib/action";
 import { assertRole } from "@/lib/auth";
 import { UserError } from "@/lib/errors";
 import { db } from "@/lib/db";
-import { positiveInt, text } from "@/lib/format";
+import { jobRef, plural, positiveInt, text } from "@/lib/format";
 import { deletePrivateObject, putPrivateObject, readVehiclePhoto } from "@/lib/storage";
 
 const editors = [Role.SUPERVISOR];
@@ -41,9 +41,11 @@ export async function createJob(form: FormData) {
     // The job's description keeps the original list, so customer history search still finds it.
     const complaint = issues.join("\n").slice(0, 3000);
     const technicianId = String(form.get("technicianId") || "") || null;
+    let technicianName: string | null = null;
     if (technicianId) {
       const tech = await db.user.findUnique({ where: { id: technicianId } });
       if (!tech || tech.role !== Role.TECHNICIAN || !tech.active) throw new UserError("Choose an active technician.");
+      technicianName = tech.name;
     }
     const existingVehicleId = String(form.get("existingVehicleId") || "");
     const existingCustomerId = String(form.get("existingCustomerId") || "");
@@ -108,6 +110,7 @@ export async function createJob(form: FormData) {
 
     await deletePrivateObject(replacedPhotoKey);
 
+    await success(`Job ${jobRef(job.number)} created${technicianName ? ` and assigned to ${technicianName}` : ""}.`);
     revalidatePath("/jobs");
     redirect(`/jobs/${job.id}`);
   });
@@ -117,13 +120,17 @@ export async function assignTechnician(jobId: string, form: FormData) {
   return formAction(async () => {
     await assertRole(editors);
     const technicianId = String(form.get("technicianId") || "") || null;
+    let technicianName: string | null = null;
     if (technicianId) {
       const tech = await db.user.findUnique({ where: { id: technicianId } });
       if (!tech || tech.role !== Role.TECHNICIAN || !tech.active) throw new UserError("Choose an active technician.");
+      technicianName = tech.name;
     }
     const job = await db.job.findUnique({ where: { id: jobId } });
-    if (!job || job.status === JobStatus.COMPLETED) throw new UserError("This job cannot be assigned.");
+    if (!job) throw new UserError("That job no longer exists.");
+    if (job.status === JobStatus.COMPLETED) throw new UserError(`Job ${jobRef(job.number)} is already closed, so it can't be reassigned.`);
     await db.job.update({ where: { id: jobId }, data: { technicianId, status: job.status === JobStatus.WAITING_PARTS ? JobStatus.WAITING_PARTS : technicianId ? JobStatus.IN_PROGRESS : JobStatus.OPEN } });
+    await success(technicianName ? `Job ${jobRef(job.number)} assigned to ${technicianName}. It is now on their dashboard.` : `Job ${jobRef(job.number)} is now unassigned.`);
     revalidatePath(`/jobs/${jobId}`);
     revalidatePath("/jobs");
   });
@@ -135,6 +142,7 @@ export async function updateFindings(jobId: string, form: FormData) {
     const job = await db.job.findUnique({ where: { id: jobId } });
     if (!job || job.status === JobStatus.COMPLETED) throw new UserError("This job is closed.");
     await db.job.update({ where: { id: jobId }, data: { findings: String(form.get("findings") || "").trim().slice(0, 10000) } });
+    await success(`Supervisor findings saved for job ${jobRef(job.number)}.`);
     revalidatePath(`/jobs/${jobId}`);
   });
 }
@@ -151,7 +159,7 @@ export async function addIssues(jobId: string, form: FormData) {
     const labels = parseIssueLines(form.get("issues"));
     if (!labels.length) throw new UserError("Type at least one issue, one per line.");
 
-    await serializable(async tx => {
+    const added = await serializable(async tx => {
       const job = await tx.job.findUnique({ where: { id: jobId }, include: { issues: true } });
       if (!job || job.status === JobStatus.COMPLETED) throw new UserError("This job is closed.");
       const seen = new Set(job.issues.map(issue => issueKey(issue.label)));
@@ -165,7 +173,9 @@ export async function addIssues(jobId: string, form: FormData) {
       if (job.issues.length + fresh.length > MAX_ISSUES) throw new UserError(`A job can list at most ${MAX_ISSUES} issues.`);
       const start = job.issues.reduce((max, issue) => Math.max(max, issue.sortOrder + 1), 0);
       await tx.jobIssue.createMany({ data: fresh.map((label, index) => ({ jobId, label, sortOrder: start + index })) });
+      return { count: fresh.length, skipped: labels.length - fresh.length };
     });
+    await success(`${plural(added.count, "issue")} added for the technician${added.skipped ? ` (${added.skipped} already on the list)` : ""}.`);
     revalidatePath(`/jobs/${jobId}`);
   });
 }
@@ -182,6 +192,7 @@ export async function removeIssue(issueId: string) {
       await tx.jobIssue.delete({ where: { id: issueId } });
       return issue.jobId;
     });
+    await success("Issue removed from the list.");
     revalidatePath(`/jobs/${jobId}`);
   });
 }
@@ -195,21 +206,32 @@ export async function saveIssueReport(jobId: string, form: FormData) {
     const actor = await assertRole([Role.SUPERVISOR, Role.TECHNICIAN]);
     const isTechnician = actor.role === Role.TECHNICIAN;
     const workNotes = String(form.get("workNotes") || "").trim().slice(0, 5000) || null;
-    await serializable(async tx => {
+    const summary = await serializable(async tx => {
       const job = await tx.job.findUnique({ where: { id: jobId }, include: { issues: true } });
       if (!job || (isTechnician && job.technicianId !== actor.id)) throw new UserError("Job not found.");
       if (job.status === JobStatus.COMPLETED) throw new UserError("This job is closed.");
       const now = new Date();
+      const counts = { FIXED: 0, PARTIAL: 0, NOT_FIXED: 0, none: 0 };
       for (const issue of job.issues) {
         const rawStatus = String(form.get(`status:${issue.id}`) || "");
         if (rawStatus && !(ISSUE_STATUSES as readonly string[]).includes(rawStatus)) throw new UserError("Invalid issue status.");
         const status = (rawStatus || null) as (typeof ISSUE_STATUSES)[number] | null;
         const note = String(form.get(`note:${issue.id}`) || "").trim().slice(0, 500) || null;
+        counts[status ?? "none"]++;
         if (status === issue.status && note === issue.note) continue;
         await tx.jobIssue.update({ where: { id: issue.id }, data: { status, note, reportedById: actor.id, reportedAt: now } });
       }
       if (isTechnician && workNotes !== job.workNotes) await tx.job.update({ where: { id: jobId }, data: { workNotes } });
+      return { counts, number: job.number };
     });
+    const { counts } = summary;
+    const parts = [
+      counts.FIXED && `${counts.FIXED} fixed`,
+      counts.PARTIAL && `${counts.PARTIAL} partly fixed`,
+      counts.NOT_FIXED && `${counts.NOT_FIXED} not fixed`,
+      counts.none && `${counts.none} not reported yet`,
+    ].filter(Boolean);
+    await success(`Report saved for job ${jobRef(summary.number)}${parts.length ? `: ${parts.join(", ")}` : ""}.`);
     revalidatePath(`/jobs/${jobId}`);
   });
 }
@@ -223,7 +245,7 @@ export async function saveInspectionChecklist(jobId: string, form: FormData) {
     if (mileage !== null && (!Number.isSafeInteger(mileage) || mileage < 0 || mileage > 2147483647)) {
       throw new UserError("Mileage must be a valid whole number.");
     }
-    await db.$transaction(async tx => {
+    const checked = await db.$transaction(async tx => {
       const job = await tx.job.findUnique({ where: { id: jobId }, include: { checklist: true } });
       if (!job || job.status === JobStatus.COMPLETED) throw new UserError("This checklist cannot be edited.");
       const updates = job.checklist.map(item => {
@@ -238,7 +260,9 @@ export async function saveInspectionChecklist(jobId: string, form: FormData) {
       for (const update of updates) {
         await tx.jobChecklistItem.update({ where: { id: update.id }, data: { result: update.result, note: update.note } });
       }
+      return { done: updates.filter(update => update.result).length, total: updates.length };
     });
+    await success(`Inspection checklist saved: ${checked.done} of ${checked.total} items checked.`);
     revalidatePath(`/jobs/${jobId}`);
   });
 }
@@ -251,12 +275,14 @@ export async function requestPart(jobId: string, form: FormData) {
     const partId = text(form.get("partId"), "Part");
     const part = await db.part.findUnique({ where: { id: partId } });
     if (!part?.active) throw new UserError("Choose an active part.");
+    const requestedQty = positiveInt(form.get("quantity"), "Quantity");
     await db.partRequest.create({ data: {
       jobId, partId,
-      requestedQty: positiveInt(form.get("quantity"), "Quantity"),
+      requestedQty,
       note: String(form.get("note") || "").trim().slice(0, 500) || null,
     } });
     await db.job.update({ where: { id: jobId }, data: { status: JobStatus.WAITING_PARTS } });
+    await success(`Requested ${requestedQty} × ${part.name}. Finance has to approve it; the job is now waiting for parts.`);
     revalidatePath(`/jobs/${jobId}`);
     revalidatePath("/finance");
   });
@@ -270,6 +296,7 @@ export async function closeJob(jobId: string) {
     if (job.partRequests.some(request => request.status === "REQUESTED" || request.status === "APPROVED")) throw new UserError("Resolve open part requests before closing this job.");
     if (job.issues.some(issue => !issue.status)) throw new UserError("Every issue needs a technician report (fixed, partly fixed or not fixed) before closing this job.");
     await db.job.update({ where: { id: jobId }, data: { status: JobStatus.COMPLETED, closedAt: new Date() } });
+    await success(`Job ${jobRef(job.number)} closed. Finance can now issue the invoice.`);
     revalidatePath(`/jobs/${jobId}`);
     revalidatePath("/jobs");
     revalidatePath("/finance");
@@ -288,6 +315,7 @@ export async function uploadVehiclePhoto(vehicleId: string, form: FormData) {
     await putPrivateObject(key, photo.bytes);
     await db.vehicle.update({ where: { id: vehicleId }, data: { photoKey: key } });
     await deletePrivateObject(vehicle.photoKey);
+    await success("Vehicle photo updated.");
 
     revalidatePath(`/customers/${vehicle.customerId}`);
     revalidatePath("/jobs");

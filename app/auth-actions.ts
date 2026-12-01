@@ -4,7 +4,7 @@ import { compare, hash } from "bcryptjs";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { Role } from "@/generated/prisma/client";
-import { formAction } from "@/lib/action";
+import { formAction, success } from "@/lib/action";
 import { assertRole, clearSession, createSession, currentPasswordHash, currentUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { UserError } from "@/lib/errors";
@@ -152,8 +152,9 @@ export async function setStaffActive(userId: string, form: FormData) {
     const actor = await assertRole([Role.ADMIN]);
     if (actor.id === userId) throw new UserError("You cannot deactivate your own account.");
     const active = form.get("active") === "true";
-    await db.user.update({ where: { id: userId }, data: { active } });
+    const member = await db.user.update({ where: { id: userId }, data: { active } });
     if (!active) await db.session.deleteMany({ where: { userId } });
+    await success(active ? `${member.name} can sign in again.` : `${member.name} is disabled and has been signed out. Move any open jobs to another technician.`);
     revalidatePath("/team");
   });
 }
